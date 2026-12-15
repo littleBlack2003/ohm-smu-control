@@ -23,8 +23,8 @@ TEXT = {
     "measure": ("单点测量", "Measure"),
     "readings": ("读数", "Readings"),
     "compliance": ("已达限流 (Compliance)", "In compliance (current limit)"),
-    "hint": ("提示：开启输出前会先写 0 V 与限流；\n电压限制 ±5 V，限流 ≤ 40 mA。",
-             "Note: 0 V and the current limit are applied\nbefore output ON; ±5 V, ≤ 40 mA."),
+    "hint": ("提示：开启输出前会先写 0 V 与限流；\n电压限制 ±5 V，限流 ≤ 50 mA。",
+             "Note: 0 V and the current limit are applied\nbefore output ON; ±5 V, ≤ 50 mA."),
     # I-V 扫描
     "tab_sweep": ("  I-V 扫描  ", "  I-V Sweep  "),
     "start_v": ("起始 (V)", "Start (V)"),

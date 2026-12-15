@@ -29,7 +29,7 @@
   - Pmax：0 ~ Voc 内功率最大点，再用相邻 3 点抛物线细化；FF = Pmax / (Voc·Isc)；PCE = Pmax / (光强 × 面积)；
   - Rs、Rsh 用斜率法：Rs = −dV/dI 在 Voc 处，Rsh = −dV/dI 在 0 ~ 0.25·Voc 段。斜率法的 Rs 包含二极管在 Voc 处的动态电阻，是上限估计；Rsh 很大时对电流噪声敏感，可增加点数或 OSR。
 - **光强和面积**由用户输入，软件不测光强。改动后点“重新计算”即可，不必重测。
-- **限流**：左侧“限流”要大于 Isc（面积 × Jsc）。读数达到限流时日志会警告 Jsc 可能被截断。源表最大 40 mA，例如 Jsc 25 mA/cm² 时面积不宜超过约 1.5 cm²。
+- **限流**：左侧“限流”要大于 Isc（面积 × Jsc）。读数达到限流时日志会警告 Jsc 可能被截断。源表最大 50 mA，例如 Jsc 25 mA/cm² 时面积不宜超过约 2 cm²。
 - **曲线显示**：测完默认显示整条扫描曲线（全部电压和电流范围）。勾选“只看发电区”放大到 0 ~ Voc 段；勾选“纵轴用电流 I”把纵轴从电流密度 J (mA/cm²) 换成电流 I (mA)。
 - “分析 I-V 扫描最新曲线”可直接分析 I-V 扫描页最后一条曲线。导出 CSV 包含测试条件、参数表和原始数据。
 
@@ -37,7 +37,7 @@
 
 uSMU v10 固件有若干缺陷（应答带 NUL 填充、不检查参数范围、上电时 DAC 处于零刻度等）。上位机侧的保护：
 
-- 电压限制 ±5 V，限流 0.1–40 mA，OSR 1–255，超出自动限幅并在日志中警告；
+- 电压限制 ±5 V，限流 0.1–50 mA，OSR 1–255，超出自动限幅并在日志中警告；
 - 打开输出前先写 0 V 和限流；关闭输出、断开连接、退出程序时都会回 0 V 并关闭输出；
 - 读数达到限流 95% 时显示“已达限流”；
 - 应答去除固件的 NUL 填充，命令间留 50 ms 间隔；
@@ -115,7 +115,7 @@ Windows control software for the uSMU v10 firmware command set. Single-file exe;
   - Pmax: highest-power point between 0 and Voc, refined with a parabola through its neighbours; FF = Pmax / (Voc·Isc); PCE = Pmax / (irradiance × area);
   - Rs and Rsh use the slope method: Rs = −dV/dI at Voc, Rsh = −dV/dI over 0 to 0.25·Voc. The slope-method Rs includes the diode's dynamic resistance at Voc, so it is an upper bound; a large Rsh is sensitive to current noise — use more points or a higher OSR.
 - **Irradiance and area** are user inputs; the software does not measure light. After changing them, click "Recalculate" — no need to re-measure.
-- **Current limit**: set it above Isc (area × Jsc). If readings reach the limit, the log warns that Jsc may be clipped. The SMU's maximum is 40 mA, so at 25 mA/cm² keep the area below about 1.5 cm².
+- **Current limit**: set it above Isc (area × Jsc). If readings reach the limit, the log warns that Jsc may be clipped. The SMU's maximum is 50 mA, so at 25 mA/cm² keep the area below about 2 cm².
 - **Plot view**: after a test the whole sweep is shown (full voltage and current range). Tick "Zoom to power quadrant" to zoom to 0 to Voc; tick "Plot current I" to plot current I (mA) instead of current density J (mA/cm²).
 - "Analyse latest I-V sweep" analyses the last curve from the I-V Sweep tab. The CSV export contains the conditions, the parameter table and the raw data.
 
@@ -123,7 +123,7 @@ Windows control software for the uSMU v10 firmware command set. Single-file exe;
 
 The uSMU v10 firmware has several defects (NUL-padded replies, no range checks on parameters, the DAC at zero scale after power-up, and others). The software protects against them by:
 
-- Clamping voltage to ±5 V, current limit to 0.1–40 mA and OSR to 1–255, with a warning in the log;
+- Clamping voltage to ±5 V, current limit to 0.1–50 mA and OSR to 1–255, with a warning in the log;
 - Writing 0 V and the current limit before enabling the output; returning to 0 V and disabling the output on output-off, disconnect and exit;
 - Showing "In compliance" when the reading reaches 95% of the current limit;
 - Stripping the firmware's NUL padding from replies and spacing commands 50 ms apart;

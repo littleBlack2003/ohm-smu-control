@@ -14,7 +14,7 @@ import serial
 from serial.tools import list_ports
 
 V_MIN, V_MAX = -5.0, 5.0
-ILIM_MIN_MA, ILIM_MAX_MA = 0.1, 40.0
+ILIM_MIN_MA, ILIM_MAX_MA = 0.1, 50.0
 OSR_MIN, OSR_MAX = 1, 255
 OSR_DEFAULT = 25
 CMD_GAP_S = 0.05

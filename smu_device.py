@@ -7,8 +7,10 @@ uSMU v10 固件存在若干缺陷，本驱动做了以下规避：
 - 命令之间留间隔，避免固件单缓冲区被覆盖
 """
 
+import re
 import threading
 import time
+from dataclasses import dataclass, replace
 
 import serial
 from serial.tools import list_ports
@@ -20,6 +22,8 @@ OSR_DEFAULT = 25
 CMD_GAP_S = 0.05
 SIM_PORT = "SIM"
 SIM_PV_PORT = "SIM-PV"
+V1_USB_ID = (0x0483, 0x5740)
+V1_IDN = re.compile(r"uSMU version 1\.0 ID:-?[0-9]+")
 
 # 量程编号 -> (中文, English)；满量程按 4.096 V / 49.9 Ω / 增益估算
 RANGES = {
@@ -34,6 +38,8 @@ _MESSAGES = {
     "sim_desc": ("内置模拟器（无需硬件）", "Built-in simulator (no hardware)"),
     "sim_pv_desc": ("内置模拟器：光照太阳能电池", "Built-in simulator: illuminated solar cell"),
     "open_fail": ("无法打开 {port}：{e}", "Cannot open {port}: {e}"),
+    "not_v1": ("{port} 未返回 V1 身份信息：{idn!r}", "{port} did not identify as a V1: {idn!r}"),
+    "changed": ("{port} 设备已更换，请刷新", "Device on {port} changed. Refresh the list."),
     "write_fail": ("串口写入失败：{e}", "Serial write failed: {e}"),
     "comm_fail": ("串口通信失败：{e}", "Serial communication failed: {e}"),
     "timeout": ("命令 {cmd!r} 无应答（超时 {t:.1f} s）", "No reply to {cmd!r} (timeout {t:.1f} s)"),
@@ -55,16 +61,72 @@ class SMUError(Exception):
     pass
 
 
+class ConnectionLost(SMUError):
+    """串口已不可用，不能继续使用原会话。"""
+
+
 def clamp(x, lo, hi):
     return max(lo, min(hi, x))
 
 
-def available_ports():
-    """返回 [(device, 描述)]，两个模拟器固定排在最前。"""
-    ports = [(SIM_PORT, msg("sim_desc")), (SIM_PV_PORT, msg("sim_pv_desc"))]
+@dataclass(frozen=True)
+class PortInfo:
+    device: str
+    description: str
+    serial_number: str
+    candidate: bool
+    idn: str = ""
+    error: str = ""
+
+
+def open_v1(port, expected_idn=None):
+    """只查询身份。连接时重新核对，防止扫描后 COM 号被另一台设备复用。"""
+    dev = OhmSMU(port)
+    try:
+        idn = dev.idn()
+        if port not in (SIM_PORT, SIM_PV_PORT) and not V1_IDN.fullmatch(idn):
+            raise SMUError(msg("not_v1", port=port, idn=idn[:80]))
+        if expected_idn and idn != expected_idn:
+            raise SMUError(msg("changed", port=port))
+        return dev, idn
+    except Exception:
+        dev.close()
+        raise
+
+
+def discover_ports(previous=(), probe=True):
+    """仅探测新出现的 USB 候选。缓存成功和失败结果，避免反复打开其他 STM32 设备。"""
+    cached = {(p.device, p.serial_number): p for p in previous if p.idn or p.error}
+    ports = []
     for p in sorted(list_ports.comports(), key=lambda p: p.device):
-        ports.append((p.device, p.description or p.device))
-    return ports
+        info = PortInfo(p.device, p.description or p.device, p.serial_number or "",
+                        (p.vid, p.pid) == V1_USB_ID)
+        if info.candidate:
+            old = cached.get((info.device, info.serial_number))
+            if old:
+                info = replace(info, idn=old.idn, error=old.error)
+            elif probe:
+                try:
+                    dev, idn = open_v1(info.device)
+                    dev.close()
+                    info = replace(info, idn=idn)
+                except (SMUError, OSError) as e:
+                    info = replace(info, error=str(e))
+        ports.append(info)
+    return tuple(ports)
+
+
+def available_ports(ports=None):
+    """返回 [(device, 描述)]；默认仅枚举，保持脚本接口不主动打开串口。"""
+    if ports is None:
+        ports = discover_ports(probe=False)
+    result = [(SIM_PORT, msg("sim_desc")), (SIM_PV_PORT, msg("sim_pv_desc"))]
+    for p in sorted(ports, key=lambda p: not p.idn):
+        desc = p.description
+        if p.idn:
+            desc = "V1 · " + (p.serial_number or p.idn.split()[-1])
+        result.append((p.device, desc))
+    return result
 
 
 class OhmSMU:
@@ -84,7 +146,11 @@ class OhmSMU:
         self.ilim_ma = 20.0
         self.output_on = False
         time.sleep(0.1)
-        self.ser.reset_input_buffer()
+        try:
+            self.ser.reset_input_buffer()
+        except OSError as e:
+            self.ser.close()
+            raise SMUError(msg("open_fail", port=port, e=e)) from e
 
     # ---------- 底层 ----------
     def close(self):
@@ -101,8 +167,8 @@ class OhmSMU:
             try:
                 self.ser.write((cmd + "\n").encode("ascii"))
                 self.ser.flush()
-            except serial.SerialException as e:
-                raise SMUError(msg("write_fail", e=e)) from e
+            except OSError as e:
+                raise ConnectionLost(msg("write_fail", e=e)) from e
             time.sleep(CMD_GAP_S)
 
     def _query(self, cmd, timeout=1.0):
@@ -124,13 +190,20 @@ class OhmSMU:
                         time.sleep(0.01)
                         self.ser.reset_input_buffer()  # 丢弃剩余 NUL 填充
                         return line
-            except serial.SerialException as e:
-                raise SMUError(msg("comm_fail", e=e)) from e
+            except OSError as e:
+                raise ConnectionLost(msg("comm_fail", e=e)) from e
             raise SMUError(msg("timeout", cmd=cmd, t=timeout))
 
     # ---------- 命令 ----------
     def idn(self):
         return self._query("*IDN?", timeout=1.0)
+
+    def initialize_session(self, osr):
+        """仅在确认身份并正式连接后调用；先禁用输出，不恢复上次电压。"""
+        time.sleep(CMD_GAP_S)
+        self._write("CH1:DIS")
+        self.output_on = False
+        self.set_osr(osr)
 
     def set_voltage(self, volts):
         """返回实际下发的（限幅后）电压。"""

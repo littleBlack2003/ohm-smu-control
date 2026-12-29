@@ -11,7 +11,10 @@
 ### 使用
 
 1. 从 [Releases](https://github.com/littleBlack2003/ohm-smu-control/releases) 下载 `OhmSMU.exe` 并运行（或自行打包，见“源码与打包”）。
-2. 在“连接”中选择设备的 COM 口（“USB 串行设备”，VID:PID 0483:5740），点“连接”。没有硬件时可选“SIM”模拟器（二极管）或“SIM-PV”模拟器（光照下的太阳能电池）演示全部功能。
+2. “连接”区默认勾选“自动识别”。启动和 USB 热插拔时，软件仅探测 VID:PID 为 `0483:5740` 的设备。只有 `*IDN?` 应答匹配 `uSMU version 1.0 ID:整数`，才认作 V1。
+   - **自动连接**：仅确认一台 V1 时自动连接；确认多台时，按 USB 序列号选择设备，再点“连接”。
+   - **手动连接**：取消勾选“自动识别”，选择 COM 口并点“连接”。手动连接也会校验设备身份。没有硬件时可选模拟器 `SIM`（二极管）或 `SIM-PV`（光照下的太阳能电池）。
+   - **断开与重连**：主动断开后暂停自动识别，点“刷新”可恢复。自动识别开启时，拔出设备后软件会等待原设备重新接入。探测时只查询身份；正式连接或重连时会先发送关闭输出命令，不会自动恢复输出或测试。
 3. 功能：
    - **源输出**：设置电压、限流、平均次数（OSR）、电流量程（自动 / 锁定 1–4），打开/关闭输出，单点测量。
    - **I-V 扫描**：起止电压、点数、稳定延时，可往返扫描，完成后自动关闭输出；多条曲线叠加，可切换 |I| 对数坐标；导出 CSV（UTF-8 BOM，Excel 可直接打开）。
@@ -38,7 +41,7 @@
 uSMU v10 固件有若干缺陷（应答带 NUL 填充、不检查参数范围、上电时 DAC 处于零刻度等）。上位机侧的保护：
 
 - 电压限制 ±5 V，限流 0.1–50 mA，OSR 1–255，超出自动限幅并在日志中警告；
-- 打开输出前先写 0 V 和限流；关闭输出、断开连接、退出程序时都会回 0 V 并关闭输出；
+- 打开输出前先写 0 V 和限流；关闭输出、主动断开连接、退出程序时都会回 0 V 并关闭输出；
 - 读数达到限流 95% 时显示“已达限流”；
 - 应答去除固件的 NUL 填充，命令间留 50 ms 间隔；
 - 不提供 `WRITE`/`CAL:*` 校准写入入口，避免误操作覆盖校准数据。
@@ -54,7 +57,8 @@ uSMU v10 固件有若干缺陷（应答带 NUL 填充、不检查参数范围、
 
 ### 故障排查
 
-- **连接后无应答，或应答只是原样回显命令**：多半是 COM 口号冲突（两个设备被分配了同一个 COM 号）。在设备管理器 → 端口 → “USB 串行设备” → 属性 → 端口设置 → 高级，把 COM 号改成未被占用的值，或拔掉冲突的另一个 USB 串口设备。
+- **端口被占用或设备无应答**：关闭占用串口的程序，检查 USB 连接，再点“刷新”重试。
+- **仍无应答或仅回显命令**：在设备管理器中检查 COM 口号是否冲突。若有冲突，拔下冲突设备或改用空闲端口号，再点“刷新”。
 
 ### 源码与打包
 
@@ -78,8 +82,9 @@ build.bat
 
 | 版本 | 日期 | 内容 |
 |---|---|---|
+| 1.3.0 | 2026-12-29 | 新增 V1 自动识别与热插拔支持；单台自动连接，多台按 USB 序列号选择；手动连接也校验身份 |
 | 1.2.4 | 2026-12-15 | 限流可调范围从 0.1–40 mA 扩大到 0.1–50 mA |
-| 1.2.3 | 2026-11-12 | 软件更名为“Ohm SMU V1 上位机 / Control”（原名中的 Neo 型号尚未发布）；功能无变化 |
+| 1.2.3 | 2026-11-12 | 软件更名为“Ohm SMU V1 上位机 / Control”；功能无变化 |
 | 1.2.2 | 2026-11-11 | 修复高分辨率屏幕（如 150% 缩放）上曲线只显示左上角、结果表被截断的问题；默认窗口尺寸随屏幕缩放 |
 | 1.2.1 | 2026-11-11 | 光伏测试测完默认显示整条曲线；新增“只看发电区”“纵轴用电流 I”选项 |
 | 1.2.0 | 2026-11-07 | 新增光伏测试页和 SIM-PV 模拟器 |
@@ -98,7 +103,10 @@ Windows control software for the uSMU v10 firmware command set. Single-file exe;
 ### Usage
 
 1. Download `OhmSMU.exe` from [Releases](https://github.com/littleBlack2003/ohm-smu-control/releases) and run it (or build it yourself; see "Source and build").
-2. Under "Connection", choose the device's COM port ("USB Serial Device", VID:PID 0483:5740) and click "Connect". Without hardware, choose "SIM" (diode) or "SIM-PV" (illuminated solar cell) to try every feature with the built-in simulator.
+2. Under "Connection", "Auto-detect" is checked by default. At startup and whenever USB devices are plugged in or unplugged, the app probes only devices with VID:PID `0483:5740`. It recognises a V1 only if the `*IDN?` reply matches `uSMU version 1.0 ID:<integer>`.
+   - **Automatic connection**: The app connects automatically only if it confirms exactly one V1. If it confirms several, select one by USB serial number and click "Connect".
+   - **Manual connection**: Uncheck "Auto-detect", select a COM port and click "Connect". The app still verifies the device identity. Without hardware, choose the `SIM` (diode) or `SIM-PV` (illuminated solar cell) simulator.
+   - **Reconnection**: Clicking "Disconnect" pauses auto-detection until you click "Refresh". With auto-detection on, unplugging a device makes the app wait for that same device to return. Probing only queries identity. On connection or reconnection the app sends an output-off command and never resumes output or tests automatically.
 3. Features:
    - **Source output**: set voltage, current limit, averaging (OSR) and current range (auto / locked 1–4); turn output on/off; single-point measurement.
    - **I-V sweep**: start/stop voltage, points, settle time, optional dual (forward + reverse) sweep, automatic output-off when done; overlay multiple curves, toggle log |I|; export CSV (UTF-8 with BOM, opens directly in Excel).
@@ -125,7 +133,7 @@ Windows control software for the uSMU v10 firmware command set. Single-file exe;
 The uSMU v10 firmware has several defects (NUL-padded replies, no range checks on parameters, the DAC at zero scale after power-up, and others). The software protects against them by:
 
 - Clamping voltage to ±5 V, current limit to 0.1–50 mA and OSR to 1–255, with a warning in the log;
-- Writing 0 V and the current limit before enabling the output; returning to 0 V and disabling the output on output-off, disconnect and exit;
+- Writing 0 V and the current limit before enabling the output; returning to 0 V and disabling the output on output-off, manual disconnect and exit;
 - Showing "In compliance" when the reading reaches 95% of the current limit;
 - Stripping the firmware's NUL padding from replies and spacing commands 50 ms apart;
 - Not exposing the `WRITE` / `CAL:*` calibration-write commands, so calibration data cannot be overwritten by mistake.
@@ -141,7 +149,8 @@ Copy `OhmSMU.exe` alone. The Python runtime, VC++ runtime, tkinter/Tcl/Tk, numpy
 
 ### Troubleshooting
 
-- **No reply after connecting, or the reply is just the command echoed back**: most likely a COM number conflict (two devices assigned the same COM number). In Device Manager → Ports → "USB Serial Device" → Properties → Port Settings → Advanced, change the COM number to an unused one, or unplug the other conflicting USB serial device.
+- **Port busy or no reply**: Close any program using the port, check the USB connection and click "Refresh" to retry.
+- **Still no reply, or only a command echo**: Check Device Manager for duplicate COM port numbers. Unplug the conflicting device or assign an unused port number, then click "Refresh".
 
 ### Source and build
 
@@ -165,8 +174,9 @@ During development, run `python ohm_smu_app.py` directly.
 
 | Version | Date | Changes |
 |---|---|---|
+| 1.3.0 | 2026-12-29 | Added V1 auto-detection and USB hot-plug support. One confirmed V1 connects automatically; select by USB serial number if several are found. Manual connections also verify identity. |
 | 1.2.4 | 2026-12-15 | Current-limit range widened from 0.1–40 mA to 0.1–50 mA |
-| 1.2.3 | 2026-11-12 | Renamed to "Ohm SMU V1 Control" (the former name referred to the unreleased Neo model); no functional change |
+| 1.2.3 | 2026-11-12 | Renamed to "Ohm SMU V1 Control"; no functional change |
 | 1.2.2 | 2026-11-11 | Fix the plot showing only its top-left part and the results table being cut off on high-DPI screens (e.g. 150% scaling); the default window size follows display scaling |
 | 1.2.1 | 2026-11-11 | PV tab shows the full curve after a test; new "Zoom to power quadrant" and "Plot current I" options |
 | 1.2.0 | 2026-11-07 | PV test tab and SIM-PV simulator |

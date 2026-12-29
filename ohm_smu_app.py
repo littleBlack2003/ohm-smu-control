@@ -24,7 +24,8 @@ import i18n
 import pv_analysis as pva
 import smu_device as sd
 
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.3.0"
+PORT_POLL_MS = 1500
 PV_FW_STYLE = {"color": "#D47F00", "marker": "o"}  # 正扫：橙色圆点
 PV_RV_STYLE = {"color": "#2F6DB5", "marker": "s"}  # 反扫：蓝色方块
 SETTINGS_PATH = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "OhmSMU", "settings.json")
@@ -78,6 +79,13 @@ class App(tk.Tk):
             pass
 
         self.dev = None
+        self._ports = ()
+        self._port_map = {}
+        self._scanning = self._switching = False
+        self._rescan = True
+        self._auto_paused = False
+        self._reconnect = None  # 意外断开后只重连原设备 (USB 序列号, IDN)
+        self._status = "not_connected"
         self.worker = Worker()
         self.worker.start()
         self.ui = queue.Queue()
@@ -94,8 +102,8 @@ class App(tk.Tk):
         self._i18n = []         # [(widget, key, option)]，切换语言时刷新
 
         self._build_ui()
-        self.refresh_ports()
         self.retranslate()
+        self._poll_ports()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(50, self._drain_ui)
 
@@ -116,7 +124,7 @@ class App(tk.Tk):
         sd.lang = lang
         self.settings["lang"] = lang
         self.retranslate()
-        self.refresh_ports()
+        self._show_ports()
 
     def retranslate(self):
         self.title(f"{self.tr('app_name')}  v{APP_VERSION}")
@@ -130,7 +138,7 @@ class App(tk.Tk):
         self.range_box.current(idx)
         self.conn_btn.configure(text=self.tr("disconnect") if self.dev else self.tr("connect"))
         if not self.dev:
-            self.idn_var.set(self.tr("not_connected"))
+            self.idn_var.set(self.tr(self._status))
         self._set_output_ui(self.out_on)
         if self.compl_var.get():
             self.compl_var.set(self.tr("compliance"))
@@ -181,10 +189,14 @@ class App(tk.Tk):
         self.port_var = tk.StringVar()
         self.port_box = ttk.Combobox(f, textvariable=self.port_var, state="readonly", width=28)
         self.port_box.grid(row=0, column=0, columnspan=2, sticky="ew")
-        self._t(ttk.Button(f, width=8, command=self.refresh_ports), "refresh").grid(
-            row=0, column=2, padx=(4, 0))
+        self.refresh_btn = self._t(ttk.Button(f, width=8, command=self.refresh_ports), "refresh")
+        self.refresh_btn.grid(row=0, column=2, padx=(4, 0))
+        self.auto_detect = tk.BooleanVar(value=s.get("auto_detect", True))
+        self.auto_box = self._t(ttk.Checkbutton(f, variable=self.auto_detect,
+                                                command=self.refresh_ports), "auto_detect")
+        self.auto_box.grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.conn_btn = ttk.Button(f, command=self.toggle_connect)
-        self.conn_btn.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
+        self.conn_btn.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(6, 0))
         self.idn_var = tk.StringVar()
         ttk.Label(f, textvariable=self.idn_var, wraplength=280, foreground="#555").grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -429,7 +441,10 @@ class App(tk.Tk):
 
     def _set_connected(self, ok):
         self.conn_btn.configure(text=self.tr("disconnect") if ok else self.tr("connect"))
-        self.port_box.configure(state="disabled" if ok else "readonly")
+        locked = ok or self._switching
+        self.port_box.configure(state="disabled" if locked else "readonly")
+        self.auto_box.configure(state="disabled" if locked else "normal")
+        self.refresh_btn.configure(state="disabled" if locked else "normal")
         self._set_busy(self.busy)
         if not ok:
             self._set_output_ui(False)
@@ -439,7 +454,7 @@ class App(tk.Tk):
         enabled = self.dev is not None and not busy
         for b in (self.apply_btn, self.out_btn, self.meas_btn, self.sw_btn, self.mo_btn, self.pv_btn):
             b.configure(state="normal" if enabled else "disabled")
-        self.conn_btn.configure(state="disabled" if busy else "normal")
+        self.conn_btn.configure(state="disabled" if busy or self._switching else "normal")
 
     def _set_output_ui(self, on):
         self.out_on = on
@@ -459,9 +474,14 @@ class App(tk.Tk):
             self._set_busy(True)
             self.stop_evt.clear()
 
+        session = self.dev
+
         def job():
             try:
                 fn()
+            except sd.ConnectionLost as e:
+                self.log(str(e), "error")
+                self.call_ui(lambda: self._lost_connection(session))
             except sd.SMUError as e:
                 self.log(str(e), "error")
             except Exception as e:  # 防止工作线程因意外异常退出
@@ -473,54 +493,171 @@ class App(tk.Tk):
         self.worker.submit(job)
 
     # ================= 连接 =================
-    def refresh_ports(self):
-        current = self._port_map.get(self.port_var.get()) if hasattr(self, "_port_map") else None
-        ports = sd.available_ports()
+    def _set_status(self, key):
+        self._status = key
+        self.idn_var.set(self.tr(key))
+
+    def _show_ports(self, preferred=None):
+        want = preferred or self._port_map.get(self.port_var.get()) or self.settings.get("port")
+        ports = sd.available_ports(self._ports)
         self._port_map = {f"{dev} — {desc}" if desc != dev else dev: dev for dev, desc in ports}
         names = list(self._port_map)
         self.port_box.configure(values=names)
-        want = current or self.settings.get("port")
-        pick = next((n for n, d in self._port_map.items() if d == want), None)
-        if pick is None:
-            # 优先选第一个真实串口（前两项是模拟器）
-            pick = names[2] if len(names) > 2 else names[0]
-        self.port_var.set(pick)
+        default = names[2] if len(names) > 2 and not self.auto_detect.get() else names[0]
+        self.port_var.set(next((n for n, d in self._port_map.items() if d == want), default))
+
+    def refresh_ports(self):
+        self._auto_paused = False
+        self._rescan = True
+        self._scan_ports()
+
+    def _poll_ports(self):
+        self._scan_ports()
+        self.after(PORT_POLL_MS, self._poll_ports)
+
+    def _scan_ports(self):
+        if self._scanning or self._switching:
+            return
+        session = self.dev
+        if session and session.port in (sd.SIM_PORT, sd.SIM_PV_PORT):
+            return
+        force, self._rescan = self._rescan, False
+        previous = () if force and not self._auto_paused else self._ports
+        probe = not session and self.auto_detect.get() and not self._auto_paused
+        self._scanning = True
+
+        def scan():
+            try:
+                ports = sd.discover_ports(previous, probe=probe)
+            except Exception as e:
+                self.log("scan_failed", "warn", e=e)
+                ports = None
+            self.call_ui(lambda: self._ports_ready(session, ports, force))
+
+        if session:
+            # 只枚举 USB，不占用串口；即使监测线程在等待下一点也能发现拔出。
+            threading.Thread(target=scan, daemon=True).start()
+        else:
+            self.worker.submit(scan)
+
+    def _ports_ready(self, session, ports, force):
+        self._scanning = False
+        if self._rescan:
+            self._scan_ports()
+            return
+        if ports is None or self._switching or self.dev is not session:
+            return
+        if session:
+            if not any(p.device == session.port and p.serial_number == self._usb_serial for p in ports):
+                self._lost_connection(session)
+            return
+        if not force and ports == self._ports:
+            return
+        for p in ports:
+            if p.error and (force or p not in self._ports):
+                self.log("probe_failed", "warn", port=p.device, e=p.error)
+        self._ports = ports
+        found = [p for p in ports if p.idn]
+        if not self.auto_detect.get() or self._auto_paused:
+            self._show_ports()
+            self._set_status("auto_paused" if self._auto_paused and self.auto_detect.get() else "not_connected")
+            return
+        last = self.settings.get("usb_serial")
+        preferred = next((p for p in found if last and p.serial_number == last), None)
+        self._show_ports((preferred or found[0]).device if found else None)
+        if len(found) > 1:
+            self._set_status("choose_v1")
+        elif self._reconnect and (not found or (found[0].serial_number, found[0].idn) != self._reconnect):
+            self._set_status("wait_original")
+        elif found:
+            self._connect(found[0].device)
+        else:
+            self._set_status("retry_v1" if any(p.error for p in ports) else "wait_v1")
 
     def toggle_connect(self):
         if self.dev:
-            dev, self.dev = self.dev, None
-            self._set_connected(False)
-            self.idn_var.set(self.tr("not_connected"))
-            self.run_job(lambda: (dev.close(), self.log("disconnected", port=dev.port)))
+            self._disconnect(lost=False)
+        else:
+            port = self._port_map.get(self.port_var.get())
+            if port:
+                self._connect(port)
+
+    def _connect(self, port):
+        try:
+            osr = self._get(self.osr_var, "osr")
+        except ValueError as e:
+            self.log(str(e), "error")
+            self._connect_failed()
             return
-        port = self._port_map.get(self.port_var.get())
-        if not port:
-            return
-        self.conn_btn.configure(state="disabled")
-        osr = self.osr_var.get()
+        info = next((p for p in self._ports if p.device == port), None)
+        self._switching = True
+        self._set_connected(False)
+        self._set_status("connecting")
 
         def job():
             dev = None
             try:
-                dev = sd.OhmSMU(port)
-                idn = dev.idn()
-                dev.set_osr(osr)
-            except sd.SMUError as e:
-                if dev:
-                    dev.ser.close()
+                dev, idn = sd.open_v1(port, info.idn if info else None)
+                dev.initialize_session(osr)
+            except Exception as e:
                 self.log("connect_failed", "error", e=e)
-                self.call_ui(lambda: self.conn_btn.configure(state="normal"))
+                self.call_ui(self._connect_failed)
+                if dev:
+                    dev.close()
                 return
 
             def done():
                 self.dev = dev
-                self.idn_var.set(f"{port}\n{idn}")
-                self._set_connected(True)
+                self._switching = False
+                self._reconnect = None
+                self._usb_serial = info.serial_number if info else ""
+                self.settings["usb_serial"] = self._usb_serial
                 self.settings["port"] = port
+                self.idn_var.set(f"{port}\n{idn}")
+                self._idn = idn
+                self._set_connected(True)
+                self.log("connected", port=port, idn=idn)
             self.call_ui(done)
-            self.log("connected", port=port, idn=idn)
+        self.run_job(job)
 
-        self.worker.submit(job)
+    def _connect_failed(self):
+        self._switching = False
+        self._auto_paused = True
+        self._set_connected(False)
+        self._set_status("retry_v1")
+
+    def _lost_connection(self, session):
+        if session and self.dev is session:
+            self._disconnect(lost=True)
+
+    def _disconnect(self, lost):
+        dev, self.dev = self.dev, None
+        self.stop_evt.set()
+        self._switching = True
+        self._auto_paused = not lost
+        self._reconnect = (self._usb_serial, self._idn) if lost else None
+        self._set_connected(False)
+        self._set_status("not_connected")
+        if lost:
+            self.log("device_lost", "warn", port=dev.port)
+
+        def done():
+            self._switching = False
+            self._set_connected(False)
+            self.read_v.set("--- V")
+            self.read_i.set("--- A")
+            self.compl_var.set("")
+            if not lost:
+                self.log("disconnected", port=dev.port)
+            self._rescan = True
+            self._scan_ports()
+
+        def close():
+            try:
+                dev.close()
+            finally:
+                self.call_ui(done)
+        self.run_job(close)
 
     # ================= 输出控制 =================
     def _read_output_params(self):
@@ -1008,7 +1145,7 @@ class App(tk.Tk):
             return {}
 
     def _save_settings(self):
-        keys = {"v": self.v_var, "ilim": self.ilim_var, "osr": self.osr_var,
+        keys = {"auto_detect": self.auto_detect, "v": self.v_var, "ilim": self.ilim_var, "osr": self.osr_var,
                 "sw_start": self.sw_start, "sw_stop": self.sw_stop, "sw_points": self.sw_points,
                 "sw_delay": self.sw_delay, "sw_dual": self.sw_dual, "sw_off": self.sw_off,
                 "mo_v": self.mo_v, "mo_interval": self.mo_interval, "mo_duration": self.mo_duration,
@@ -1034,9 +1171,11 @@ class App(tk.Tk):
         self.stop_evt.set()
         self._save_settings()
         dev, self.dev = self.dev, None
-        if dev:
+        if dev or self._switching:
             done = threading.Event()
-            self.worker.submit(lambda: (dev.close(), done.set()))
+            if dev:
+                self.worker.submit(dev.close)
+            self.worker.submit(done.set)
             done.wait(timeout=3)
         self.destroy()
 
